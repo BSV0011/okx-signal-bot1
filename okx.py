@@ -9,6 +9,25 @@ from strategy import Q, detect, retest
 ROOT='https://www.okx.com'; WS='wss://ws.okx.com/ws/v5/public'; RSS=os.environ.get('NEWS_RSS','https://www.coindesk.com/arc/outboundfeeds/rss/')
 TERMS=[x.strip().lower() for x in os.getenv('NEWS_TERMS','delist,hack,exploit,insolvency,trading suspension,rate decision').split(',') if x.strip()]; EX=set(os.getenv('SCAN_EXCLUDE','ZEC-USDT-SWAP').upper().split(',')); utc=lambda t:datetime.fromtimestamp(t,timezone.utc).strftime('%d.%m %H:%M UTC')
 
+# Match words, not substrings. Security words also require incident context.
+import re
+_SECURITY = {
+    'hack': r'hack(?:s|ed|ing|er|ers)?',
+    'exploit': r'exploit(?:s|ed|ing)?',
+}
+_EVENT = re.compile(r"\b(?:hacked|exploited|stolen|drained|breached|suffers?|confirms?|reports?|investigat(?:es|ing)|steals?|stole|loses?|lost|halts?|suspends?)\b|[$€£]\s*\d", re.I)
+
+def news_match(title, terms):
+    for term in terms:
+        term = term.strip().casefold()
+        if not term: continue
+        if term in _SECURITY:
+            if re.search(r'\b'+_SECURITY[term]+r'\b', title, re.I) and _EVENT.search(title): return True
+        else:
+            pattern = {'delist':r'delist(?:s|ed|ing|ings)?'}.get(term, re.escape(term))
+            if re.search(r'(?<!\w)'+pattern+r'(?!\w)', title, re.I): return True
+    return False
+
 def symbols(rows):return {x['instId']:x for x in rows if x['state']=='live' and x['ctType']=='linear' and x['settleCcy']=='USDT' and x['instId'].endswith('-USDT-SWAP') and x['instId'] not in EX and x.get('instCategory','1')=='1'}
 
 def ticks(now):return int(now)//Q*Q
@@ -60,7 +79,7 @@ class Engine:
         except (ValueError,TypeError,OverflowError):continue
         if t<=now+60:items.append((t,i.findtext('title','')))
     if not items or now-max(t for t,_ in items)>86400:raise ValueError('stale RSS')
-    return next((h for t,h in items if now-21600<=t<=now and any(w in h.lower() for w in TERMS)),'')
+    return next((h for t,h in items if now-21600<=t<=now and news_match(h, TERMS)),'')
  async def newsloop(self):
     while True:
         try:self.news=await self.rss();self.news_at=time.time()
